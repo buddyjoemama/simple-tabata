@@ -4,10 +4,20 @@
   },
   "groups" : [
     {
+      "blend-mode" : "normal",
+      "blur-material" : null,
+      "hidden" : false,
       "layers" : [
         {
-          "image-name" : "image.png",
-          "name" : "image"
+          "image-name" : "TabataIcon.png",
+          "name" : "TabataIcon",
+          "position" : {
+            "scale" : 1,
+            "translation-in-points" : [
+              0,
+              0
+            ]
+          }
         }
       ],
       "shadow" : {
