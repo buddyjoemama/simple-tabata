@@ -319,6 +319,7 @@
 				DEVELOPMENT_TEAM = 64M4TGX343;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "SimpleTabata-Watch-App-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = SimpleTabata;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
 				INFOPLIST_KEY_WKWatchOnly = YES;
@@ -352,6 +353,7 @@
 				DEVELOPMENT_TEAM = 64M4TGX343;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "SimpleTabata-Watch-App-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = SimpleTabata;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
 				INFOPLIST_KEY_WKWatchOnly = YES;
