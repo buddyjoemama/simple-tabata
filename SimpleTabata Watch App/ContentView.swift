@@ -134,12 +134,29 @@ struct ContentView: View {
                                 .buttonStyle(.bordered)
                             Button("Start") {
                                 shouldStartFirstInterval = true
+                                // Reset local interval/timer state so repeated Stop/Start cycles initialize cleanly
+                                currentRep = 1
+                                isRun = true
+                                isRunning = false
+                                timeRemaining = 0
+                                stageEnd = Date()
+                                timer?.invalidate()
+                                timer = nil
+
                                 if !isPreview {
                                     workoutManager.startWorkout(activity: HKWorkoutActivityType.running, location: HKWorkoutSessionLocationType.outdoor)
                                 } else {
                                     // In previews, start immediately
                                     startTabata()
                                     shouldStartFirstInterval = false
+                                }
+
+                                // Fallback: if the HK session doesn't report .running soon, start intervals anyway
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                                    if shouldStartFirstInterval && workoutManager.sessionState != .running {
+                                        startTabata()
+                                        shouldStartFirstInterval = false
+                                    }
                                 }
                             }
                                 .buttonStyle(.borderedProminent)

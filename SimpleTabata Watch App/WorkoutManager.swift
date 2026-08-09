@@ -9,6 +9,14 @@ final class WorkoutManager: NSObject, ObservableObject {
     private var session: HKWorkoutSession?
     private var builder: HKLiveWorkoutBuilder?
 
+    private func cleanupSession(resetStateToNotStarted: Bool = false) {
+        self.session = nil
+        self.builder = nil
+        if resetStateToNotStarted {
+            self.sessionState = .notStarted
+        }
+    }
+
     enum SegmentType { case work, rest }
     struct Segment: Identifiable {
         let id = UUID()
@@ -63,8 +71,16 @@ final class WorkoutManager: NSObject, ObservableObject {
     }
 
     func startWorkout(activity: HKWorkoutActivityType, location: HKWorkoutSessionLocationType) {
-        // Avoid starting twice
-        if session != nil { return }
+        // Avoid starting twice, but allow restart after a previous session ended
+        if let existing = session {
+            switch existing.state {
+            case .ended, .stopped:
+                // Clean up stale references and allow a fresh start
+                cleanupSession()
+            default:
+                return
+            }
+        }
 
         let configuration = HKWorkoutConfiguration()
         configuration.activityType = activity
@@ -96,15 +112,15 @@ final class WorkoutManager: NSObject, ObservableObject {
 
         } catch {
             // If session creation fails, ensure cleanup so UI can recover
-            endWorkout()
+            self.sessionState = .ended
+            cleanupSession(resetStateToNotStarted: true)
         }
     }
 
     func endWorkout() {
         guard let session, let builder else {
-            // Nothing to end
-            self.session = nil
-            self.builder = nil
+            // Nothing to end; ensure clean state so a new start can proceed
+            cleanupSession(resetStateToNotStarted: true)
             return
         }
 
@@ -132,8 +148,8 @@ final class WorkoutManager: NSObject, ObservableObject {
 
                     // no-op here; segments are already computed. UI can derive fastest rep from segments.
 
-                    self?.session = nil
-                    self?.builder = nil
+                    self?.sessionState = .ended
+                    self?.cleanupSession(resetStateToNotStarted: true)
                 }
             })
         }
@@ -185,8 +201,9 @@ extension WorkoutManager: HKWorkoutSessionDelegate {
     }
 
     func workoutSession(_ workoutSession: HKWorkoutSession, didFailWithError error: Error) {
-        // Cleanup on error
-        endWorkout()
+        // Cleanup on error; publish terminal state and reset so a new start can proceed
+        self.sessionState = .ended
+        cleanupSession(resetStateToNotStarted: true)
     }
 }
 
@@ -199,4 +216,3 @@ extension WorkoutManager: HKLiveWorkoutBuilderDelegate {
         // Not used here
     }
 }
-
