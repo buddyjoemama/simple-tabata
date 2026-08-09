@@ -1,6 +1,7 @@
 import Foundation
 import HealthKit
 import WatchKit
+import Combine
 
 @MainActor
 final class WorkoutManager: NSObject, ObservableObject {
@@ -8,7 +9,28 @@ final class WorkoutManager: NSObject, ObservableObject {
     private var session: HKWorkoutSession?
     private var builder: HKLiveWorkoutBuilder?
 
+    enum SegmentType { case work, rest }
+    struct Segment: Identifiable {
+        let id = UUID()
+        let type: SegmentType
+        let start: Date
+        var end: Date?
+        var distanceMeters: Double = 0
+        var duration: TimeInterval { (end ?? Date()).timeIntervalSince(start) }
+        var paceSecondsPerKm: Double? {
+            guard type == .work, distanceMeters > 0 else { return nil }
+            return duration / (distanceMeters / 1000.0)
+        }
+    }
+
     @Published var isAuthorized: Bool = false
+    @Published var sessionState: HKWorkoutSessionState = .notStarted
+    @Published var lastSavedWorkout: HKWorkout?
+    @Published var didSaveWorkout: Bool = false
+    @Published var segments: [Segment] = []
+    @Published var totalWorkDistanceMeters: Double = 0
+
+    private var cumulativeDistanceAtSegmentStart: Double = 0
 
     func requestAuthorization() {
         // Request permission for workout types. Adjust if you need more data types.
@@ -17,11 +39,14 @@ final class WorkoutManager: NSObject, ObservableObject {
             return
         }
 
+        let distanceType = HKQuantityType.quantityType(forIdentifier: .distanceWalkingRunning)!
+
         let typesToShare: Set = [
             HKObjectType.workoutType()
         ]
         let typesToRead: Set = [
-            HKObjectType.workoutType()
+            HKObjectType.workoutType(),
+            distanceType
         ]
 
         healthStore.requestAuthorization(toShare: typesToShare, read: typesToRead) { [weak self] success, _ in
@@ -29,6 +54,12 @@ final class WorkoutManager: NSObject, ObservableObject {
                 self?.isAuthorized = success
             }
         }
+    }
+
+    private func currentCumulativeDistance() -> Double {
+        guard let distType = HKQuantityType.quantityType(forIdentifier: .distanceWalkingRunning),
+              let sum = builder?.statistics(for: distType)?.sumQuantity()?.doubleValue(for: .meter()) else { return 0 }
+        return sum
     }
 
     func startWorkout(activity: HKWorkoutActivityType, location: HKWorkoutSessionLocationType) {
@@ -40,15 +71,29 @@ final class WorkoutManager: NSObject, ObservableObject {
         configuration.locationType = location
 
         do {
-            session = try HKWorkoutSession(healthStore: healthStore, configuration: configuration)
-            builder = session.map { HKLiveWorkoutBuilder(healthStore: healthStore, configuration: configuration, device: .local()) }
+            let workoutSession = try HKWorkoutSession(healthStore: healthStore, configuration: configuration)
+            let workoutBuilder = workoutSession.associatedWorkoutBuilder()
 
-            session?.delegate = self
-            builder?.delegate = self
+            // Set up delegates
+            workoutSession.delegate = self
+            workoutBuilder.delegate = self
+
+            // Provide a data source for live metrics
+            workoutBuilder.dataSource = HKLiveWorkoutDataSource(healthStore: healthStore, workoutConfiguration: configuration)
+
+            // Keep strong references
+            self.session = workoutSession
+            self.builder = workoutBuilder
+
+            // Initialize segment tracking
+            self.segments = []
+            self.cumulativeDistanceAtSegmentStart = 0
+            self.totalWorkDistanceMeters = 0
 
             let startDate = Date()
-            session?.startActivity(with: startDate)
-            builder?.beginCollection(withStart: startDate) { _, _ in }
+            workoutSession.startActivity(with: startDate)
+            workoutBuilder.beginCollection(withStart: startDate) { _, _ in }
+
         } catch {
             // If session creation fails, ensure cleanup so UI can recover
             endWorkout()
@@ -62,21 +107,81 @@ final class WorkoutManager: NSObject, ObservableObject {
             self.builder = nil
             return
         }
+
+        // Close any open segment before ending
+        if var last = segments.last, last.end == nil {
+            last.end = Date()
+            let current = currentCumulativeDistance()
+            let delta = max(0, current - cumulativeDistanceAtSegmentStart)
+            if last.type == .work {
+                last.distanceMeters = delta
+                totalWorkDistanceMeters += delta
+            } else {
+                last.distanceMeters = 0
+            }
+            segments.removeLast()
+            segments.append(last)
+        }
+
         session.end()
         builder.endCollection(withEnd: Date()) { [weak self] _, _ in
-            self?.builder?.finishWorkout(completion: { _, _ in
+            self?.builder?.finishWorkout(completion: { workout, _ in
                 DispatchQueue.main.async {
+                    self?.lastSavedWorkout = workout
+                    self?.didSaveWorkout = (workout != nil)
+
+                    // no-op here; segments are already computed. UI can derive fastest rep from segments.
+
                     self?.session = nil
                     self?.builder = nil
                 }
             })
         }
     }
+
+    func pauseWorkout() {
+        guard let session else { return }
+        if session.state == .running {
+            session.pause()
+        }
+    }
+
+    func resumeWorkout() {
+        guard let session else { return }
+        if session.state == .paused {
+            session.resume()
+        }
+    }
+
+    func markIntervalTransition(to nextType: SegmentType, at date: Date = Date()) {
+        // Close current segment
+        if var last = segments.last, last.end == nil {
+            last.end = date
+            // compute distance delta for the segment
+            let current = currentCumulativeDistance()
+            let delta = max(0, current - cumulativeDistanceAtSegmentStart)
+            if last.type == .work {
+                last.distanceMeters = delta
+                totalWorkDistanceMeters += delta
+            } else {
+                last.distanceMeters = 0
+            }
+            // replace last
+            segments.removeLast()
+            segments.append(last)
+        }
+        // Start next segment
+        cumulativeDistanceAtSegmentStart = currentCumulativeDistance()
+        segments.append(Segment(type: nextType, start: date))
+    }
 }
 
 extension WorkoutManager: HKWorkoutSessionDelegate {
     func workoutSession(_ workoutSession: HKWorkoutSession, didChangeTo toState: HKWorkoutSessionState, from fromState: HKWorkoutSessionState, date: Date) {
-        // You can update UI or state here if needed
+        // Publish state changes so UI can react
+        DispatchQueue.main.async {
+            self.sessionState = toState
+        }
     }
 
     func workoutSession(_ workoutSession: HKWorkoutSession, didFailWithError error: Error) {
@@ -94,3 +199,4 @@ extension WorkoutManager: HKLiveWorkoutBuilderDelegate {
         // Not used here
     }
 }
+

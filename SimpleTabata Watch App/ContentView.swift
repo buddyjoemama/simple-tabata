@@ -7,6 +7,7 @@
 
 import SwiftUI
 import WatchKit
+import HealthKit
 
 struct ContentView: View {
     enum Step: Int {
@@ -26,6 +27,17 @@ struct ContentView: View {
     @State private var timeRemaining = 0
     @State private var timer: Timer? = nil
     @State private var isRunning = false
+    @State private var stageEnd = Date()
+    @StateObject private var workoutManager = WorkoutManager()
+    @State private var shouldStartFirstInterval = false
+    
+    private var isPreview: Bool {
+        #if DEBUG
+        return ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1"
+        #else
+        return false
+        #endif
+    }
     
     func goBack() {
         switch step {
@@ -91,7 +103,9 @@ struct ContentView: View {
                     Text("Repetitions")
                         .font(.headline)
                     Picker("Reps", selection: $reps) {
-                        ForEach(1..<21) { Text("\($0)") }
+                        ForEach(1..<21, id: \.self) { value in
+                            Text("\(value)").tag(value)
+                        }
                     }
                     .labelsHidden()
                     .frame(width: 80)
@@ -118,7 +132,16 @@ struct ContentView: View {
                         HStack(spacing: 12) {
                             Button("Back") { goBack() }
                                 .buttonStyle(.bordered)
-                            Button("Start") { startTabata() }
+                            Button("Start") {
+                                shouldStartFirstInterval = true
+                                if !isPreview {
+                                    workoutManager.startWorkout(activity: HKWorkoutActivityType.running, location: HKWorkoutSessionLocationType.outdoor)
+                                } else {
+                                    // In previews, start immediately
+                                    startTabata()
+                                    shouldStartFirstInterval = false
+                                }
+                            }
                                 .buttonStyle(.borderedProminent)
                                 .tint(.green)
                         }
@@ -134,20 +157,59 @@ struct ContentView: View {
                             .frame(height: 48)
                         Text("Rep \(currentRep) of \(reps)")
                             .font(.body)
-                        Button("Stop") { reset() }
-                            .padding(.top)
+                        HStack(spacing: 12) {
+                            if workoutManager.sessionState == .running {
+                                Button("Pause") {
+                                    // Pause HealthKit session and local timer
+                                    workoutManager.pauseWorkout()
+                                    timer?.invalidate()
+                                }
+                                .buttonStyle(.bordered)
+                            } else if workoutManager.sessionState == .paused {
+                                Button("Resume") {
+                                    // Resume HealthKit session; onChange will adjust stageEnd and start the timer.
+                                    workoutManager.resumeWorkout()
+                                }
+                                .buttonStyle(.bordered)
+                            }
+
+                            Button("Stop") { reset() }
+                                .buttonStyle(.borderedProminent)
+                        }
+                        .padding(.top)
                     }
                 case .finished:
-                    VStack(spacing: 12) {
-                        Text("Completed!")
-                            .font(.title2)
-                            .foregroundColor(.green)
-                        Button("Restart") { reset(full: true) }
-                            .buttonStyle(.borderedProminent)
+                    WorkoutSummaryView(workoutManager: workoutManager) {
+                        reset(full: true)
                     }
                 }
             }
             .padding()
+            .onChange(of: workoutManager.sessionState) { _, newValue in
+                switch newValue {
+                case .paused:
+                    // Freeze the countdown exactly where it is.
+                    timer?.invalidate()
+                    // Keep timeRemaining as-is while paused.
+                case .running:
+                    if shouldStartFirstInterval {
+                        // Start the first interval only once the HK session is running.
+                        startTabata()
+                        shouldStartFirstInterval = false
+                        return
+                    }
+                    // When resuming, re-anchor stageEnd to now + remaining and restart the timer.
+                    stageEnd = Date().addingTimeInterval(TimeInterval(timeRemaining))
+                    startTimer()
+                default:
+                    break
+                }
+            }
+            .onAppear {
+                if !isPreview {
+                    workoutManager.requestAuthorization()
+                }
+            }
         }
     }
     
@@ -160,7 +222,9 @@ struct ContentView: View {
     func startTabata() {
         currentRep = 1
         isRun = true
-        timeRemaining = runTotal
+        if !isPreview { workoutManager.markIntervalTransition(to: .work, at: Date()) }
+        stageEnd = Date().addingTimeInterval(TimeInterval(runTotal))
+        timeRemaining = max(0, Int(stageEnd.timeIntervalSinceNow))
         isRunning = true
         step = .running
         playRunHaptic()
@@ -170,9 +234,9 @@ struct ContentView: View {
     func startTimer() {
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
-            if timeRemaining > 0 {
-                timeRemaining -= 1
-            } else {
+            let remaining = max(0, Int(stageEnd.timeIntervalSinceNow))
+            if remaining != timeRemaining { timeRemaining = remaining }
+            if remaining <= 0 {
                 timer?.invalidate()
                 onStageEnd()
             }
@@ -183,7 +247,9 @@ struct ContentView: View {
         if isRun {
             // Finished run -> walk
             isRun = false
-            timeRemaining = walkTotal
+            if !isPreview { workoutManager.markIntervalTransition(to: .rest, at: Date()) }
+            stageEnd = Date().addingTimeInterval(TimeInterval(walkTotal))
+            timeRemaining = max(0, Int(stageEnd.timeIntervalSinceNow))
             playWalkHaptic()
             startTimer()
         } else {
@@ -191,11 +257,20 @@ struct ContentView: View {
             if currentRep < reps {
                 currentRep += 1
                 isRun = true
-                timeRemaining = runTotal
+                if !isPreview { workoutManager.markIntervalTransition(to: .work, at: Date()) }
+                stageEnd = Date().addingTimeInterval(TimeInterval(runTotal))
+                timeRemaining = max(0, Int(stageEnd.timeIntervalSinceNow))
                 playRunHaptic()
                 startTimer()
             } else {
                 // All done
+                if !isPreview {
+                    // Ensure any final work segment is closed before ending so the last rep is counted.
+                    if isRun {
+                        workoutManager.markIntervalTransition(to: .rest, at: Date())
+                    }
+                    workoutManager.endWorkout()
+                }
                 step = .finished
                 isRunning = false
             }
@@ -217,7 +292,18 @@ struct ContentView: View {
     
     func reset(full: Bool = false) {
         timer?.invalidate()
+        timer = nil
+        if !isPreview {
+            workoutManager.endWorkout()
+        }
+        // Fully reset interval/timer state so a new session can start cleanly
         isRunning = false
+        shouldStartFirstInterval = false
+        currentRep = 1
+        isRun = true
+        timeRemaining = 0
+        stageEnd = Date()
+
         if full {
             step = .run
         } else {
@@ -229,3 +315,4 @@ struct ContentView: View {
 #Preview {
     ContentView()
 }
+

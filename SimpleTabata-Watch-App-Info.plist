@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
-<dict/>
+<dict>
+<key>NSHealthUpdateUsageDescription</key>
+<string>This app writes your workout sessions to the Health app so you can track your exercise.</string>
+<key>NSHealthShareUsageDescription</key>
+<string>This app reads your workout data from the Health app to show your exercise history.</string>
+</dict>
 </plist>
