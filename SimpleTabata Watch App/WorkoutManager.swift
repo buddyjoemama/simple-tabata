@@ -8,10 +8,15 @@ final class WorkoutManager: NSObject, ObservableObject {
     private let healthStore = HKHealthStore()
     private var session: HKWorkoutSession?
     private var builder: HKLiveWorkoutBuilder?
+    
+    private var isManuallyPaused: Bool = false
+    private var cumulativeDistanceAtPause: Double = 0
 
     private func cleanupSession(resetStateToNotStarted: Bool = false) {
         self.session = nil
         self.builder = nil
+        self.isManuallyPaused = false
+        self.cumulativeDistanceAtPause = 0
         if resetStateToNotStarted {
             self.sessionState = .notStarted
         }
@@ -85,6 +90,9 @@ final class WorkoutManager: NSObject, ObservableObject {
         let configuration = HKWorkoutConfiguration()
         configuration.activityType = activity
         configuration.locationType = location
+        
+        self.isManuallyPaused = false
+        self.cumulativeDistanceAtPause = 0
 
         do {
             let workoutSession = try HKWorkoutSession(healthStore: healthStore, configuration: configuration)
@@ -128,7 +136,11 @@ final class WorkoutManager: NSObject, ObservableObject {
         if var last = segments.last, last.end == nil {
             last.end = Date()
             let current = currentCumulativeDistance()
-            let delta = max(0, current - cumulativeDistanceAtSegmentStart)
+            var delta = max(0, current - cumulativeDistanceAtSegmentStart)
+            if isManuallyPaused {
+                let pausedDelta = max(0, current - cumulativeDistanceAtPause)
+                delta = max(0, delta - pausedDelta)
+            }
             if last.type == .work {
                 last.distanceMeters = delta
                 totalWorkDistanceMeters += delta
@@ -158,6 +170,9 @@ final class WorkoutManager: NSObject, ObservableObject {
     func pauseWorkout() {
         guard let session else { return }
         if session.state == .running {
+            // Mark paused and capture distance at pause
+            self.isManuallyPaused = true
+            self.cumulativeDistanceAtPause = currentCumulativeDistance()
             session.pause()
         }
     }
@@ -165,6 +180,11 @@ final class WorkoutManager: NSObject, ObservableObject {
     func resumeWorkout() {
         guard let session else { return }
         if session.state == .paused {
+            // Re-anchor so distance accumulated during pause is ignored
+            let current = currentCumulativeDistance()
+            self.cumulativeDistanceAtSegmentStart = current
+            self.isManuallyPaused = false
+            self.cumulativeDistanceAtPause = 0
             session.resume()
         }
     }
@@ -175,7 +195,12 @@ final class WorkoutManager: NSObject, ObservableObject {
             last.end = date
             // compute distance delta for the segment
             let current = currentCumulativeDistance()
-            let delta = max(0, current - cumulativeDistanceAtSegmentStart)
+            var delta = max(0, current - cumulativeDistanceAtSegmentStart)
+            // If paused, ignore any distance that may have accumulated during pause
+            if isManuallyPaused {
+                let pausedDelta = max(0, current - cumulativeDistanceAtPause)
+                delta = max(0, delta - pausedDelta)
+            }
             if last.type == .work {
                 last.distanceMeters = delta
                 totalWorkDistanceMeters += delta
@@ -197,6 +222,16 @@ extension WorkoutManager: HKWorkoutSessionDelegate {
         // Publish state changes so UI can react
         DispatchQueue.main.async {
             self.sessionState = toState
+            
+            if toState == .paused {
+                self.isManuallyPaused = true
+                self.cumulativeDistanceAtPause = self.currentCumulativeDistance()
+            } else if toState == .running {
+                // When the session resumes (including from system resume), re-anchor to current distance
+                self.cumulativeDistanceAtSegmentStart = self.currentCumulativeDistance()
+                self.isManuallyPaused = false
+                self.cumulativeDistanceAtPause = 0
+            }
         }
     }
 
