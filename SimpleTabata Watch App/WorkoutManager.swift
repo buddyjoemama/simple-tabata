@@ -22,7 +22,10 @@ final class WorkoutManager: NSObject, ObservableObject {
         }
     }
 
-    enum SegmentType { case work, rest }
+    enum SegmentType { 
+        case work, rest
+        var isRest: Bool { if case .rest = self { return true } else { return false } }
+    }
     struct Segment: Identifiable {
         let id = UUID()
         let type: SegmentType
@@ -151,6 +154,11 @@ final class WorkoutManager: NSObject, ObservableObject {
             segments.append(last)
         }
 
+        // If the last recorded segment is a rest-only placeholder with no duration, drop it
+        if let last = segments.last, last.type == .rest, last.duration <= 0.05 {
+            segments.removeLast()
+        }
+
         session.end()
         builder.endCollection(withEnd: Date()) { [weak self] _, _ in
             self?.builder?.finishWorkout(completion: { workout, _ in
@@ -189,7 +197,7 @@ final class WorkoutManager: NSObject, ObservableObject {
         }
     }
 
-    func markIntervalTransition(to nextType: SegmentType, at date: Date = Date()) {
+    func markIntervalTransition(to nextType: SegmentType, at date: Date = Date(), isFinalCycle: Bool = false) {
         // Close current segment
         if var last = segments.last, last.end == nil {
             last.end = date
@@ -212,6 +220,37 @@ final class WorkoutManager: NSObject, ObservableObject {
             segments.append(last)
         }
         // Start next segment
+
+        // If this is the final cycle, we don't need to create a trailing rest segment
+        if isFinalCycle && nextType.isRest {
+            // If we are about to enter a final rest, do not create it and ensure the session is running for proper closure
+            if session?.state == .paused {
+                session?.resume()
+            }
+            return
+        }
+
+        // Control data collection according to next segment type
+        if nextType.isRest {
+            // Pause the HKWorkoutSession so HealthKit does not collect distance during rest
+            if session?.state == .running {
+                self.isManuallyPaused = true
+                self.cumulativeDistanceAtPause = currentCumulativeDistance()
+                session?.pause()
+            }
+        } else {
+            // Resume for work segments to collect distance again
+            if session?.state == .paused {
+                // Re-anchor so distance accumulated during rest is ignored
+                let current = currentCumulativeDistance()
+                self.cumulativeDistanceAtSegmentStart = current
+                self.isManuallyPaused = false
+                self.cumulativeDistanceAtPause = 0
+                session?.resume()
+            }
+        }
+
+        // Anchor the start for the new segment using the current cumulative distance
         cumulativeDistanceAtSegmentStart = currentCumulativeDistance()
         segments.append(Segment(type: nextType, start: date))
     }
@@ -251,3 +290,4 @@ extension WorkoutManager: HKLiveWorkoutBuilderDelegate {
         // Not used here
     }
 }
+
